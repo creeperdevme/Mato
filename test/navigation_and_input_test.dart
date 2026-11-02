@@ -143,6 +143,29 @@ void main() {
   });
 
   group('終端機輸入', () {
+    for (final bracketed in [false, true]) {
+      test('貼上 CRLF 腳本統一為 LF（bracketed paste: $bracketed）', () {
+        final session = TerminalSession(
+          serverId: '1',
+          title: 'Shell 1',
+          mode: SessionMode.shell,
+        );
+        addTearDown(session.dispose);
+        final output = StringBuffer();
+        session.terminal.onOutput = output.write;
+        if (bracketed) session.terminal.write('\x1b[?2004h');
+
+        session.paste('echo first\r\necho second\r');
+
+        expect(
+          output.toString(),
+          bracketed
+              ? '\x1b[200~echo first\necho second\n\x1b[201~'
+              : 'echo first\necho second\n',
+        );
+      });
+    }
+
     testWidgets('硬體鍵盤事件會轉成終端機輸入（桌面輸入法失效的替代路徑）', (tester) async {
       final terminal = Terminal();
       final output = StringBuffer();

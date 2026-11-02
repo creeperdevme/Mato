@@ -13,6 +13,27 @@ void main() {
       expect(shellQuote('a b'), "'a b'");
     });
 
+    test('shell 換行統一為 LF，保留縮排、空行與尾端換行', () {
+      expect(
+        normalizeShellLineEndings('  echo first\r\n\r\necho second\nexit 0\r'),
+        '  echo first\n\necho second\nexit 0\n',
+      );
+      expect(
+        normalizeShellLineEndings('echo first\recho second'),
+        'echo first\necho second',
+      );
+      expect(
+        normalizeShellLineEndings('echo first\necho second\n'),
+        'echo first\necho second\n',
+      );
+      expect(normalizeShellLineEndings(''), isEmpty);
+    });
+
+    test('shell 換行轉換保留字面的跳脫字串', () {
+      const script = r"printf '%s\r\n' 'hello'";
+      expect(normalizeShellLineEndings(script), script);
+    });
+
     test('路徑工具', () {
       expect(parentRemotePath('/'), isNull);
       expect(parentRemotePath('/home'), '/');

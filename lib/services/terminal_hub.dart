@@ -230,7 +230,7 @@ class TerminalSession extends ChangeNotifier {
   void sendText(String text) => _mux?.terminalWrite(text);
 
   /// 以貼上的方式送出（遠端支援時會包 bracketed paste）。
-  void paste(String text) => terminal.paste(text);
+  void paste(String text) => terminal.paste(normalizeShellLineEndings(text));
 
   void toggleCtrl() {
     ctrlLatched = !ctrlLatched;

@@ -632,7 +632,7 @@ class SSHService {
   static String sudoCommand(String command) =>
       "sudo -S -p '' ${posixShell(command)}";
 
-  /// 執行多行腳本（優先使用 bash），回傳合併輸出。
+  /// 執行多行腳本（優先使用 bash），先統一為 LF 換行，回傳合併輸出。
   Future<RemoteProcess> startScript(
     ServerProfile profile,
     String script, {
@@ -641,7 +641,8 @@ class SSHService {
     final inner =
         'if command -v bash >/dev/null 2>&1; then exec bash -c "\$0"; '
         'else exec sh -c "\$0"; fi';
-    final command = '${posixShell(inner)} ${shellQuote(script)}';
+    final command =
+        '${posixShell(inner)} ${shellQuote(normalizeShellLineEndings(script))}';
     if (!sudo || profile.isRoot) return start(profile, command);
     return start(
       profile,

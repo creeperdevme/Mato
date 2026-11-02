@@ -4,6 +4,10 @@ library;
 /// 以單引號包住字串，可安全放進 `sh` 指令列。
 String shellQuote(String value) => "'${value.replaceAll("'", "'\\''")}'";
 
+/// 將貼上或匯入的 CRLF／CR 換行轉成 Unix shell 使用的 LF。
+String normalizeShellLineEndings(String script) =>
+    script.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+
 /// 以 `sh -c` 執行，避免使用者的登入 shell（例如 fish）不吃 POSIX 語法。
 String posixShell(String script) => 'sh -c ${shellQuote(script)}';
 
