@@ -63,9 +63,12 @@ Future<bool> deleteServer(BuildContext context, ServerProfile server) async {
   if (!context.mounted) return false;
   context.read<MonitorService>().forget(server.id);
   context.read<SSHService>().disconnect(server.id);
-  await context.read<AiHub>().forget(server.id);
+  final chatsRemoved = await context.read<AiHub>().forget(server.id);
   if (!context.mounted) return false;
   await context.read<ServerStore>().deleteServer(server.id);
+  if (!chatsRemoved && context.mounted) {
+    showMessage(context, '已刪除伺服器，但無法確認本機的 AI 對話已清除。', error: true);
+  }
   return true;
 }
 

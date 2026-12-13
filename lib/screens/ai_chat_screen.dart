@@ -275,7 +275,16 @@ class _AiChatScreenState extends State<AiChatScreen> {
                             message: '會刪除這台伺服器的 AI 對話紀錄。',
                             confirmLabel: '清除',
                           );
-                          if (ok) await _agent.clear();
+                          if (ok && mounted) {
+                            final removed = await _agent.clear();
+                            if (!removed && context.mounted) {
+                              showMessage(
+                                context,
+                                '無法確認本機對話已刪除，請檢查儲存權限。',
+                                error: true,
+                              );
+                            }
+                          }
                         },
                   icon: const Icon(Icons.delete_sweep_outlined),
                 ),

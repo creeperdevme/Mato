@@ -15,7 +15,7 @@
 ## AI 會收到什麼？
 
 - **終端機**：使用選單「交給 AI 助理」時，優先取選取內容，否則取最近輸出。先在本機清除常見控制字元，遮蔽私鑰、常見憑證格式、連線設定裡的已知機密等，再限制為最後 60 行和 6,000 個 UTF-16 單位。可預覽接收端與內容，加入現有草稿後仍可修改。遮蔽是輔助，不代表所有敏感資料都能被識別。
-- **送出**：會把輸入的文字、所附圖片、相同對話範圍內的歷史、系統說明和工具定義送往設定的供應商。若已開啟自動讀取系統指標且已有監控快照，系統說明可包含作業系統、核心版本和是否為 root。自行輸入的訊息與圖片不會被自動遮蔽。對話與圖片留存在本機 App 資料目錄，使用共用電腦時請記得清除。
+- **送出**：會把輸入的文字、所附圖片、相同對話範圍內的歷史、系統說明和工具定義送往設定的供應商。若已開啟自動讀取系統指標且已有監控快照，系統說明可包含作業系統、核心版本和是否為 root。自行輸入的訊息與圖片不會被自動遮蔽。對話與圖片留存在本機 App 資料目錄，使用共用電腦時請記得清除。刪除伺服器也會清除對應的本機紀錄，即使本次沒有開啟過 AI 分頁。
 - **工具**：命令、檔案讀寫與目錄清單需逐項確認。工具結果會先進行文字遮蔽及截短，然後顯示、記錄並回傳給模型。可另行允許自動查詢系統指標。不要因為建議來自模型而跳過檢查，尤其是 sudo、覆蓋檔案及可能包含機密的日誌。
 - **建議指令**：Shell 程式碼區塊可開啟草稿，編輯並複製。此操作沒有終端機輸入或 SSH 執行能力。計畫模式會拒絕執行指令或寫檔，離開計畫模式後仍需核准實際工具。
 - **串流、停止、重試**：支援 Anthropic Messages 和 OpenAI 相容 Chat Completions 的 SSE 或完整 JSON。閒置逾時 90 秒，單次回應上限 8 MiB。不執行未完成的串流工具呼叫，也不跟隨 HTTP 重新導向。停止會取消待核准工具並中止接收回覆，**不會回滾或強制終止已核准且送到伺服器的工作**。第一輪回覆未完成時可手動重試，不自動重送。若相容代理不支援串流，在 AI 設定中關閉後再試。
@@ -33,7 +33,7 @@ flutter test --no-pub --reporter expanded tool/sftp_filter_benchmark.dart
 
 - `test/desktop_workflow_test.dart`：將平台事件送入真實 `desktop_drop` 通道。Linux 模擬 GTK 的「離開 → URI 清單與座標」順序，使用本機暫存檔、實際串流 writer 與記憶體 SFTP。驗證取消、不覆蓋、核准後的位元組內容。這不等同於 OS 實機測試。
 - `test/sftp_upload_test.dart`：檔名衝突、來源變動、覆蓋失敗、取消及清理、背景分頁和彈窗。`test/sftp_listing_test.dart` 與 `test/navigation_and_input_test.dart`：排序、篩選、鍵盤滑鼠和過期回應。
-- `test/ai_agent_test.dart`、`test/ai_streaming_test.dart`、`test/ai_review_flow_test.dart` 與 `test/terminal_selection_test.dart`：假 HTTP 回應、破碎 UTF-8、工具片段、取消、遮蔽、重試、端點切換及草稿。測試不需要 API 金鑰或可連線的 SSH 主機。
+- `test/ai_agent_test.dart`、`test/ai_streaming_test.dart`、`test/ai_review_flow_test.dart`、`test/ai_history_test.dart` 與 `test/terminal_selection_test.dart`：假 HTTP 回應、破碎 UTF-8、工具片段、取消、遮蔽、重試、端點切換及草稿。測試不需要 API 金鑰或可連線的 SSH 主機。
 - 效能夾具在同一個裝置上比較兩版：把 `tool/sftp_filter_benchmark.dart` 也放進基線 `c95270c` 的獨立 checkout，用相同指令執行。以 10,000 個合成項目、6 次連續篩選、1 次暖機及 7 次計時，記錄檔名 getter 讀取次數和耗時。測試跑器耗時會受機器負載影響，請勿當作 release FPS。
 
 發版前仍需在 Windows（檔案總管、縮放比例）、macOS（Finder、沙盒安全範圍）、Linux（X11／Wayland、桌面入口）逐一確認 OS 手勢和拖放座標；在 Android、iOS 確認原生選檔與返回取消。另以隔離測試帳號驗證伺服器特有的 SFTP rename 行為，以及實際供應商／代理的 SSE 支援。

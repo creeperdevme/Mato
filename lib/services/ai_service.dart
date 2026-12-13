@@ -220,7 +220,7 @@ class AiAgent extends ChangeNotifier {
 
   AiConversation? _conversation;
   Future<void>? _loading;
-  Future<void> _saving = Future.value();
+  Future<bool> _saving = Future.value(true);
   bool busy = false;
   bool _disposed = false;
   bool _cancelled = false;
@@ -285,8 +285,19 @@ class AiAgent extends ChangeNotifier {
     final directory = Directory(
       '${(await getApplicationSupportDirectory()).path}/ai_chats',
     );
-    if (!await directory.exists()) await directory.create(recursive: true);
-    return File('${directory.path}/$serverId.json');
+    // 備份匯入的 id 不一定是 UUID。不得讓路徑分隔符、裝置名等指向其他檔案。
+    final unsafe =
+        serverId.isEmpty ||
+        serverId.length > 128 ||
+        RegExp(r'[\\/:*?"<>|\x00-\x1f]').hasMatch(serverId) ||
+        RegExp(
+          r'^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)',
+          caseSensitive: false,
+        ).hasMatch(serverId);
+    final name = unsafe
+        ? '~${base64Url.encode(SHA256Digest().process(utf8.encode(serverId)))}'
+        : serverId;
+    return File('${directory.path}/$name.json');
   }
 
   Future<void> load() => _loading ??= _load();
@@ -307,8 +318,8 @@ class AiAgent extends ChangeNotifier {
   }
 
   // 快速送出、清除或離開時，舊的寫檔不能在後面覆蓋新版。
-  Future<void> _persist() {
-    if (!persist) return Future.value();
+  Future<bool> _persist() {
+    if (!persist) return Future.value(true);
     // 先擷取本輪完整快照，避免等待舊寫入時把下一輪未完成的資料存進去。
     final snapshot = _conversation?.toJson();
     final encoded = snapshot == null ? null : jsonEncode(snapshot);
@@ -320,27 +331,31 @@ class AiAgent extends ChangeNotifier {
           if (encoded == null) {
             if (await file.exists()) await file.delete();
           } else {
+            await file.parent.create(recursive: true);
             await temp.writeAsString(encoded, flush: true);
             await temp.rename(file.path);
           }
         } finally {
           if (await temp.exists()) await temp.delete();
         }
+        return true;
       } catch (_) {
-        debugPrint('無法儲存 AI 對話。');
+        debugPrint('無法更新本機 AI 對話。');
+        return false;
       }
     });
   }
 
-  Future<void> clear() async {
+  Future<bool> clear() async {
     _revision++;
     if (busy) stop();
-    await load();
+    // 刪除尚未開啟的對話不必先讀取內容，但要等已開始的載入完成。
+    if (_loading != null) await _loading;
     _conversation = null;
     _retry = null;
     planReady = false;
     _emit();
-    await _persist();
+    return _persist();
   }
 
   void stop() {
@@ -1345,23 +1360,25 @@ class AiHub {
   final bool persist;
   final Map<String, AiAgent> _agents = {};
 
-  AiAgent agentFor(String serverId) => _agents.putIfAbsent(
-    serverId,
-    () => AiAgent(
-      serverId: serverId,
-      ssh: _ssh,
-      settings: _settings,
-      resolveProfile: () => _resolve(serverId),
-      latestMetrics: () => _latestMetrics(serverId),
-      clientFactory: clientFactory,
-      persist: persist,
-    )..load(),
+  AiAgent _newAgent(String serverId) => AiAgent(
+    serverId: serverId,
+    ssh: _ssh,
+    settings: _settings,
+    resolveProfile: () => _resolve(serverId),
+    latestMetrics: () => _latestMetrics(serverId),
+    clientFactory: clientFactory,
+    persist: persist,
   );
 
-  Future<void> forget(String serverId) async {
-    final agent = _agents.remove(serverId);
-    if (agent != null) {
-      await agent.clear();
+  AiAgent agentFor(String serverId) =>
+      _agents.putIfAbsent(serverId, () => _newAgent(serverId)..load());
+
+  /// 即使本次啟動從未打開 AI 分頁，刪除伺服器也要清掉先前保存的紀錄。
+  Future<bool> forget(String serverId) async {
+    final agent = _agents.remove(serverId) ?? _newAgent(serverId);
+    try {
+      return await agent.clear();
+    } finally {
       agent.dispose();
     }
   }
