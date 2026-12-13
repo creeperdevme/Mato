@@ -45,6 +45,8 @@ dependencies:
   uuid: ^4.6.0
   xterm: ^4.0.0
   file_picker: ^13.1.0
+  # 0.9.x 改用 cross_file 0.4，與目前 file_picker 的 0.3.x 不相容。
+  desktop_drop: ^0.8.4
   http: ^1.6.0
   local_auth: ^3.0.2
   path_provider: ^2.1.6

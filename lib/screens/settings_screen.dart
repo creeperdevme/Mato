@@ -1010,28 +1010,14 @@ class _AiSettingsScreenState extends State<AiSettingsScreen> {
                           value: settings.aiAutoApproveReads,
                           onChanged: (value) =>
                               settings.aiAutoApproveReads = value,
-                          title: const Text('自動允許唯讀操作'),
-                          subtitle: const Text('讀取指標、列目錄、讀檔不必逐一確認'),
+                          title: const Text('自動允許讀取系統指標'),
+                          subtitle: const Text('列目錄、讀寫檔案和執行指令仍會逐次詢問'),
                         ),
                         SwitchListTile(
-                          value: settings.aiAutoApproveAll,
-                          onChanged: (value) async {
-                            if (value) {
-                              final ok = await confirmAction(
-                                context,
-                                title: '自動允許所有操作',
-                                message:
-                                    'AI 將可以不經確認就執行任何指令、覆寫檔案。'
-                                    '請只在測試環境使用。',
-                                confirmLabel: '我了解，開啟',
-                                destructive: true,
-                              );
-                              if (!ok) return;
-                            }
-                            settings.aiAutoApproveAll = value;
-                          },
-                          title: const Text('自動允許執行指令與寫檔'),
-                          subtitle: const Text('風險較高，預設關閉'),
+                          value: settings.aiStreaming,
+                          onChanged: (value) => settings.aiStreaming = value,
+                          title: const Text('串流回覆'),
+                          subtitle: const Text('即時顯示文字；若相容端點不支援，可改等完整回覆'),
                         ),
                       ],
                     ),

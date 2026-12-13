@@ -14,10 +14,13 @@ class AppLockGate extends StatelessWidget {
     final locked = context.watch<AppLockService>().locked;
     return Stack(
       children: [
-        // 鎖定時把底下的內容排除在無障礙樹與點擊之外。
+        // 鎖定時也攔下實體鍵盤、焦點與快捷鍵，避免操作到背景的終端機或對話框。
         ExcludeSemantics(
           excluding: locked,
-          child: IgnorePointer(ignoring: locked, child: child),
+          child: ExcludeFocus(
+            excluding: locked,
+            child: IgnorePointer(ignoring: locked, child: child),
+          ),
         ),
         if (locked) const Positioned.fill(child: _LockScreen()),
       ],

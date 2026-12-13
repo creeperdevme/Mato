@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import '../models/server_profile.dart';
 import '../services/ai_service.dart';
 import '../services/settings_store.dart';
+import '../widgets/ai_review.dart';
 import '../widgets/common.dart';
 import 'settings_screen.dart';
 
@@ -28,10 +29,13 @@ class AiChatScreen extends StatefulWidget {
 class _AiChatScreenState extends State<AiChatScreen> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
+  final _showLatest = ValueNotifier(false);
   final _focus = FocusNode();
   final List<AiImage> _images = [];
   late final AiAgent _agent;
   int _lastCount = 0;
+  bool _scrollQueued = false;
+  bool _attaching = false;
 
   static const _suggestions = [
     '幫我檢查這台伺服器的健康狀況',
@@ -45,6 +49,8 @@ class _AiChatScreenState extends State<AiChatScreen> {
     super.initState();
     _agent = context.read<AiHub>().agentFor(widget.profile.id)
       ..addListener(_onAgentChanged);
+    _agent.liveText.addListener(_follow);
+    _scroll.addListener(_trackPosition);
     widget.draft?.addListener(_takeDraft);
     _takeDraft();
   }
@@ -52,9 +58,11 @@ class _AiChatScreenState extends State<AiChatScreen> {
   @override
   void dispose() {
     _agent.removeListener(_onAgentChanged);
+    _agent.liveText.removeListener(_follow);
     widget.draft?.removeListener(_takeDraft);
     _input.dispose();
     _scroll.dispose();
+    _showLatest.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -63,8 +71,10 @@ class _AiChatScreenState extends State<AiChatScreen> {
     final value = widget.draft?.value;
     if (value == null) return;
     widget.draft!.value = null;
-    _input.text = value;
-    _input.selection = TextSelection.collapsed(offset: value.length);
+    _input.text = _input.text.trim().isEmpty
+        ? value
+        : '${_input.text}\n\n$value';
+    _input.selection = TextSelection.collapsed(offset: _input.text.length);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focus.requestFocus();
     });
@@ -75,54 +85,94 @@ class _AiChatScreenState extends State<AiChatScreen> {
     setState(() {});
     if (_agent.items.length != _lastCount) {
       _lastCount = _agent.items.length;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) {
-          _scroll.animateTo(
-            _scroll.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeOut,
-          );
-        }
-      });
+      _follow();
     }
   }
 
+  void _trackPosition() {
+    if (_scroll.hasClients && _scroll.position.hasContentDimensions) {
+      _showLatest.value = _scroll.position.extentAfter > 96;
+    }
+  }
+
+  // 追隨新內容，但使用者正在往上看紀錄時不要一直把他拉回底部。
+  void _follow({bool force = false}) {
+    if (!mounted ||
+        _scrollQueued ||
+        (!force && _scroll.hasClients && _scroll.position.extentAfter > 96)) {
+      return;
+    }
+    _scrollQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollQueued = false;
+      if (mounted && _scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        _trackPosition();
+      }
+    });
+    // 直接按「回到最新」時可能沒有新 token 觸發下一幀。
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   Future<void> _send([String? text]) async {
+    if (_agent.busy || _attaching) return;
     final message = (text ?? _input.text).trim();
     if (message.isEmpty && _images.isEmpty) return;
-    final images = List.of(_images);
-    _input.clear();
-    setState(_images.clear);
+    // 計畫按鈕與建議問題不得夾帶尚未送出的草稿或圖片。
+    final images = text == null ? List.of(_images) : const <AiImage>[];
+    if (text == null) {
+      _input.clear();
+      setState(_images.clear);
+    }
+    _follow(force: true);
     await _agent.send(message, images: images);
   }
 
   Future<void> _attach() async {
-    final files = await FilePicker.pickFiles(
-      dialogTitle: '選擇圖片',
-      type: FileType.image,
-    );
-    for (final file in files) {
-      final size = await file.length() ?? 0;
-      if (size > 4 * 1024 * 1024) {
-        if (mounted) {
-          showMessage(context, '${file.name} 超過 4 MB，已略過', error: true);
-        }
-        continue;
-      }
-      final bytes = await file.readAsBytes();
-      final name = file.name.toLowerCase();
-      final type = name.endsWith('.png')
-          ? 'image/png'
-          : name.endsWith('.gif')
-          ? 'image/gif'
-          : name.endsWith('.webp')
-          ? 'image/webp'
-          : 'image/jpeg';
-      setState(
-        () => _images.add(
-          AiImage(mediaType: type, base64Data: base64.encode(bytes)),
-        ),
+    if (_attaching || _agent.busy) return;
+    setState(() => _attaching = true);
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: '選擇圖片',
+        type: FileType.image,
       );
+      const limit = 4 * 1024 * 1024;
+      for (final file in files) {
+        if (!mounted) return;
+        if (_images.length >= 4) {
+          showMessage(context, '一次最多附加 4 張圖片', error: true);
+          break;
+        }
+        final size = await file.length();
+        if (!mounted) return;
+        if (size == null || size > limit) {
+          showMessage(context, '${file.name} 大小不明或超過 4 MB，已略過', error: true);
+          continue;
+        }
+        final bytes = await file.readAsBytes();
+        if (!mounted) return;
+        if (bytes.isEmpty || bytes.length > limit) {
+          showMessage(context, '${file.name} 無法讀取或超過 4 MB，已略過', error: true);
+          continue;
+        }
+        final name = file.name.toLowerCase();
+        final type = name.endsWith('.png')
+            ? 'image/png'
+            : name.endsWith('.gif')
+            ? 'image/gif'
+            : name.endsWith('.webp')
+            ? 'image/webp'
+            : 'image/jpeg';
+        setState(
+          () => _images.add(
+            AiImage(mediaType: type, base64Data: base64.encode(bytes)),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) showMessage(context, '無法加入圖片，請重新選擇。', error: true);
+    } finally {
+      if (mounted) setState(() => _attaching = false);
     }
   }
 
@@ -146,7 +196,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
         message:
             '使用你自己的 Anthropic（Claude）或 OpenAI 相容 API 金鑰。'
             'AI 可以讀取監控指標、執行指令、讀寫檔案，伺服器端不需安裝任何東西；'
-            '會修改系統的操作都要你核准。',
+            '指令、讀寫檔案和列目錄都要逐次核准。',
         action: FilledButton.icon(
           onPressed: _openSettings,
           icon: const Icon(Icons.key_rounded),
@@ -177,11 +227,27 @@ class _AiChatScreenState extends State<AiChatScreen> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    model,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelLarge,
+                  child: Tooltip(
+                    message: '$model · ${settings.aiDestination}',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          model,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelLarge,
+                        ),
+                        Text(
+                          settings.aiDestination,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 FilterChip(
@@ -189,12 +255,13 @@ class _AiChatScreenState extends State<AiChatScreen> {
                   label: const Text('計畫模式'),
                   tooltip: '只調查並提出計畫，不執行任何變更',
                   selected: _agent.planMode,
-                  onSelected: (value) =>
-                      setState(() => _agent.planMode = value),
+                  onSelected: _agent.busy
+                      ? null
+                      : (value) => setState(() => _agent.planMode = value),
                 ),
                 IconButton(
                   tooltip: 'AI 設定',
-                  onPressed: _openSettings,
+                  onPressed: _agent.busy ? null : _openSettings,
                   icon: const Icon(Icons.tune_rounded),
                 ),
                 IconButton(
@@ -208,7 +275,16 @@ class _AiChatScreenState extends State<AiChatScreen> {
                             message: '會刪除這台伺服器的 AI 對話紀錄。',
                             confirmLabel: '清除',
                           );
-                          if (ok) await _agent.clear();
+                          if (ok && mounted) {
+                            final removed = await _agent.clear();
+                            if (!removed && context.mounted) {
+                              showMessage(
+                                context,
+                                '無法確認本機對話已刪除，請檢查儲存權限。',
+                                error: true,
+                              );
+                            }
+                          }
                         },
                   icon: const Icon(Icons.delete_sweep_outlined),
                 ),
@@ -217,36 +293,101 @@ class _AiChatScreenState extends State<AiChatScreen> {
           ),
         ),
         Expanded(
-          child: items.isEmpty
-              ? _Welcome(suggestions: _suggestions, onTap: _send)
-              : ListView.builder(
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                  itemCount: items.length + (_agent.busy ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    if (index == items.length) return const _Thinking();
-                    final item = items[index];
-                    return ReadableWidth(
-                      maxWidth: 900,
-                      child: switch (item.kind) {
-                        AiItemKind.user => _UserBubble(item: item),
-                        AiItemKind.assistant => _AssistantMessage(
-                          text: item.text,
-                        ),
-                        AiItemKind.progress => _ProgressNote(text: item.text),
-                        AiItemKind.tool => _ToolCard(
-                          item: item,
-                          pending: identical(item, _agent.pendingApproval),
-                          onApprove: () => _agent.resolveApproval(true),
-                          onDeny: () => _agent.resolveApproval(false),
-                        ),
-                        AiItemKind.notice => _Notice(item: item),
-                      },
+          child: items.isEmpty && !_agent.busy
+              ? _Welcome(
+                  suggestions: _suggestions,
+                  onTap: (text) {
+                    _input.text = _input.text.isEmpty
+                        ? text
+                        : '${_input.text}\n$text';
+                    _input.selection = TextSelection.collapsed(
+                      offset: _input.text.length,
                     );
+                    _focus.requestFocus();
                   },
+                )
+              : Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ListView.builder(
+                      controller: _scroll,
+                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                      itemCount:
+                          items.length +
+                          (_agent.busy && _agent.pendingApproval == null
+                              ? 1
+                              : 0),
+                      itemBuilder: (context, index) {
+                        if (index == items.length) {
+                          return ValueListenableBuilder<String>(
+                            valueListenable: _agent.liveText,
+                            builder: (_, text, _) => text.isEmpty
+                                ? _Thinking(stopping: _agent.stopping)
+                                : ReadableWidth(
+                                    maxWidth: 900,
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        38,
+                                        0,
+                                        16,
+                                        8,
+                                      ),
+                                      child: SelectableText(text),
+                                    ),
+                                  ),
+                          );
+                        }
+                        final item = items[index];
+                        return ReadableWidth(
+                          maxWidth: 900,
+                          child: switch (item.kind) {
+                            AiItemKind.user => _UserBubble(item: item),
+                            AiItemKind.assistant => _AssistantMessage(
+                              text: item.text,
+                            ),
+                            AiItemKind.progress => _ProgressNote(
+                              text: item.text,
+                            ),
+                            AiItemKind.tool => _ToolCard(
+                              item: item,
+                              pending: identical(item, _agent.pendingApproval),
+                              destination:
+                                  item.toolDestination ??
+                                  widget.profile.address,
+                              onApprove: () =>
+                                  _agent.resolveApproval(true, item: item),
+                              onDeny: () =>
+                                  _agent.resolveApproval(false, item: item),
+                            ),
+                            AiItemKind.notice => _Notice(item: item),
+                          },
+                        );
+                      },
+                    ),
+                    Positioned(
+                      bottom: 8,
+                      right: 12,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: _showLatest,
+                        builder: (_, show, _) => !show
+                            ? const SizedBox.shrink()
+                            : IconButton.filledTonal(
+                                tooltip: '回到最新回覆',
+                                onPressed: () => _follow(force: true),
+                                icon: const Icon(Icons.arrow_downward_rounded),
+                              ),
+                      ),
+                    ),
+                  ],
                 ),
         ),
-        if (_agent.planMode && !_agent.busy && items.isNotEmpty)
+        if (_agent.canRetry)
+          TextButton.icon(
+            onPressed: _agent.retry,
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('重試這次回覆'),
+          ),
+        if (_agent.planMode && !_agent.busy && _agent.planReady)
           Padding(
             padding: const EdgeInsets.only(bottom: 4),
             child: TextButton.icon(
@@ -263,6 +404,7 @@ class _AiChatScreenState extends State<AiChatScreen> {
           focusNode: _focus,
           images: _images,
           busy: _agent.busy,
+          attaching: _attaching,
           onSend: _send,
           onStop: _agent.stop,
           onAttach: _attach,
@@ -303,7 +445,7 @@ class _Welcome extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               Text(
-                '我會先調查再行動；任何會修改系統的指令都會先請你核准。',
+                '點選建議可先編輯。執行指令、讀寫檔案或列出目錄前，我都會請你確認。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
@@ -361,6 +503,9 @@ class _UserBubble extends StatelessWidget {
                       borderRadius: BorderRadius.circular(10),
                       child: Image.memory(
                         image.bytes,
+                        cacheWidth: 240,
+                        errorBuilder: (_, _, _) =>
+                            const Icon(Icons.broken_image_outlined),
                         width: 120,
                         height: 90,
                         fit: BoxFit.cover,
@@ -506,14 +651,41 @@ class _CodeBlock extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(12, 4, 4, 0),
             child: Row(
               children: [
-                Text(
-                  language.isEmpty ? 'code' : language,
-                  style: monoStyle(
-                    fontSize: 11,
-                    color: const Color(0xFF8FA39A),
+                Expanded(
+                  child: Text(
+                    language.isEmpty ? 'code' : language,
+                    overflow: TextOverflow.ellipsis,
+                    style: monoStyle(
+                      fontSize: 11,
+                      color: const Color(0xFF8FA39A),
+                    ),
                   ),
                 ),
-                const Spacer(),
+                if (const {
+                  'sh',
+                  'bash',
+                  'shell',
+                  'zsh',
+                  'fish',
+                  'powershell',
+                  'pwsh',
+                }.contains(language.toLowerCase()))
+                  IconButton(
+                    tooltip: '檢視指令草稿',
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 17,
+                    color: const Color(0xFFB0D9C5),
+                    onPressed: () async {
+                      final text = await showDialog<String>(
+                        context: context,
+                        builder: (_) => CommandDraftDialog(command: code),
+                      );
+                      if (context.mounted && text != null && text.isNotEmpty) {
+                        await copyText(context, text, label: '指令草稿');
+                      }
+                    },
+                    icon: const Icon(Icons.edit_note_rounded),
+                  ),
                 IconButton(
                   tooltip: '複製',
                   visualDensity: VisualDensity.compact,
@@ -578,12 +750,14 @@ class _ToolCard extends StatelessWidget {
   const _ToolCard({
     required this.item,
     required this.pending,
+    required this.destination,
     required this.onApprove,
     required this.onDeny,
   });
 
   final AiChatItem item;
   final bool pending;
+  final String destination;
   final VoidCallback onApprove;
   final VoidCallback onDeny;
 
@@ -622,8 +796,8 @@ class _ToolCard extends StatelessWidget {
       null => ('', scheme.outline),
     };
     final reason = input['reason'];
-    final content = item.toolName == 'write_file'
-        ? input['content'] as String?
+    final content = item.toolName == 'write_file' && input['content'] is String
+        ? input['content'] as String
         : null;
 
     return Padding(
@@ -639,7 +813,8 @@ class _ToolCard extends StatelessWidget {
             collapsedShape: const Border(),
             tilePadding: const EdgeInsets.symmetric(horizontal: 14),
             leading: Icon(icon, size: 20, color: scheme.primary),
-            title: Row(
+            title: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(title, style: theme.textTheme.labelLarge),
                 const SizedBox(width: 8),
@@ -653,17 +828,33 @@ class _ToolCard extends StatelessWidget {
                   TagChip(label: statusLabel, color: statusColor),
               ],
             ),
-            subtitle: detail.isEmpty
+            subtitle: detail.isEmpty || pending
                 ? null
                 : Text(
                     detail,
-                    maxLines: pending ? 8 : 2,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: monoStyle(fontSize: 12),
                   ),
             childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
             expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (pending) ...[
+                Text('目標：$destination', style: theme.textTheme.labelMedium),
+                if (detail.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: SelectableText(
+                      detail,
+                      style: monoStyle(fontSize: 13),
+                    ),
+                  ),
+                Text(
+                  '核准後，遮蔽過的結果會傳給 AI，仍可能包含敏感資訊。',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 8),
+              ],
               if (reason is String && reason.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -686,8 +877,8 @@ class _ToolCard extends StatelessWidget {
                   ),
                 ),
               if (pending)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
+                Wrap(
+                  alignment: WrapAlignment.end,
                   children: [
                     OutlinedButton(onPressed: onDeny, child: const Text('拒絕')),
                     const SizedBox(width: 8),
@@ -762,7 +953,9 @@ class _Notice extends StatelessWidget {
 }
 
 class _Thinking extends StatelessWidget {
-  const _Thinking();
+  const _Thinking({required this.stopping});
+
+  final bool stopping;
 
   @override
   Widget build(BuildContext context) {
@@ -778,7 +971,7 @@ class _Thinking extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Text(
-            '思考中…',
+            stopping ? '正在停止…' : '等候回覆…',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),
@@ -795,6 +988,7 @@ class _Composer extends StatelessWidget {
     required this.focusNode,
     required this.images,
     required this.busy,
+    required this.attaching,
     required this.onSend,
     required this.onStop,
     required this.onAttach,
@@ -805,6 +999,7 @@ class _Composer extends StatelessWidget {
   final FocusNode focusNode;
   final List<AiImage> images;
   final bool busy;
+  final bool attaching;
   final Future<void> Function([String? text]) onSend;
   final VoidCallback onStop;
   final VoidCallback onAttach;
@@ -839,6 +1034,9 @@ class _Composer extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(8),
                                   child: Image.memory(
                                     image.bytes,
+                                    cacheWidth: 240,
+                                    errorBuilder: (_, _, _) =>
+                                        const Icon(Icons.broken_image_outlined),
                                     width: 72,
                                     height: 58,
                                     fit: BoxFit.cover,
@@ -869,7 +1067,7 @@ class _Composer extends StatelessWidget {
                   children: [
                     IconButton(
                       tooltip: '附加圖片',
-                      onPressed: busy ? null : onAttach,
+                      onPressed: busy || attaching ? null : onAttach,
                       icon: const Icon(Icons.add_photo_alternate_outlined),
                     ),
                     Expanded(
@@ -897,7 +1095,7 @@ class _Composer extends StatelessWidget {
                                 Platform.isWindows ||
                                     Platform.isLinux ||
                                     Platform.isMacOS
-                                ? '描述你想做的事（Ctrl+Enter 送出）'
+                                ? '描述你想做的事（${Platform.isMacOS ? '⌘' : 'Ctrl'}+Enter 送出）'
                                 : '描述你想做的事',
                           ),
                         ),
@@ -913,7 +1111,7 @@ class _Composer extends StatelessWidget {
                     else
                       IconButton.filled(
                         tooltip: '送出',
-                        onPressed: () => onSend(),
+                        onPressed: attaching ? null : () => onSend(),
                         icon: const Icon(Icons.arrow_upward_rounded),
                       ),
                   ],

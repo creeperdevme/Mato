@@ -79,8 +79,16 @@ void main() {
     requests = [];
   });
 
+  void approveInTest(AiAgent agent) {
+    agent.addListener(() {
+      final item = agent.pendingApproval;
+      if (item != null) {
+        scheduleMicrotask(() => agent.resolveApproval(true, item: item));
+      }
+    });
+  }
+
   test('工具迴圈：執行指令後把結果回傳，且歷史只往後附加', () async {
-    settings.aiAutoApproveAll = true;
     final toolUse = {
       'type': 'tool_use',
       'id': 'toolu_1',
@@ -104,6 +112,7 @@ void main() {
     ];
 
     final agent = buildAgent();
+    approveInTest(agent);
     await agent.send('磁碟還剩多少？');
 
     expect(ssh.commands, ['df -h /']);
@@ -126,7 +135,8 @@ void main() {
       (first['tools'] as List).map((tool) => tool['name']),
       contains('run_command'),
     );
-    expect(first['system'], contains('web-01'));
+    expect(first['system'], isNot(contains(testProfile().host)));
+    expect(first['system'], isNot(contains(testProfile().username)));
 
     // system 與 tools 固定；先前的訊息原封不動，只在後面附加。
     expect(second['system'], first['system']);
@@ -156,7 +166,6 @@ void main() {
   });
 
   test('使用者拒絕時不會執行，並回傳 is_error 的 tool_result', () async {
-    settings.aiAutoApproveAll = false;
     responses = [
       _message([
         {
@@ -197,7 +206,6 @@ void main() {
   });
 
   test('計畫模式不會執行會變更系統的工具', () async {
-    settings.aiAutoApproveAll = true;
     responses = [
       _message([
         {
@@ -251,9 +259,7 @@ void main() {
   });
 
   test('OpenAI 相容格式：tool_calls 與 tool 訊息', () async {
-    settings
-      ..aiProvider = AiProvider.openai
-      ..aiAutoApproveAll = true;
+    settings.aiProvider = AiProvider.openai;
     await settings.setAiApiKey('sk-openai');
     responses = [
       {
@@ -288,6 +294,7 @@ void main() {
       },
     ];
     final agent = buildAgent();
+    approveInTest(agent);
     await agent.send('負載如何？');
 
     expect(
