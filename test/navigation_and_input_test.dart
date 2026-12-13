@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +19,7 @@ import 'support/fakes.dart';
 /// 假的 SSH 層：只記錄被要求載入哪些目錄，不真的連線。
 class _FakeSshService extends SSHService {
   final List<String> loadedPaths = [];
+  final delayed = <String, Completer<List<RemoteFileEntry>>>{};
 
   @override
   Future<String> homeDirectory(ServerProfile profile) async => '/home/deploy';
@@ -37,6 +42,7 @@ class _FakeSshService extends SSHService {
     String path,
   ) async {
     loadedPaths.add(path);
+    if (delayed.containsKey(path)) return delayed[path]!.future;
     final normalized = path.endsWith('/') && path.length > 1
         ? path.substring(0, path.length - 1)
         : path;
@@ -141,6 +147,84 @@ void main() {
       expect(ssh.loadedPaths.last, '/home');
     });
   });
+
+  group('桌面檔案管理', () {
+    Future<void> shortcut(
+      WidgetTester tester,
+      LogicalKeyboardKey key, {
+      LogicalKeyboardKey? modifier,
+    }) async {
+      final mod =
+          modifier ??
+          (Platform.isMacOS
+              ? LogicalKeyboardKey.metaLeft
+              : LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(mod);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(mod);
+      await _settle(tester);
+    }
+
+    testWidgets('快捷鍵僅操作目前檔案分頁，Esc 清除篩選、F5 更新、Alt 上一層', (tester) async {
+      final ssh = await _pumpFileManager(tester);
+      await shortcut(tester, LogicalKeyboardKey.keyF);
+      await tester.enterText(find.byType(TextField), 'not-found');
+      await _settle(tester);
+      expect(find.text('etc'), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _settle(tester);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('etc'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f5);
+      await _settle(tester);
+      expect(ssh.loadedPaths, ['/home/deploy', '/home/deploy']);
+      await shortcut(
+        tester,
+        LogicalKeyboardKey.arrowUp,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      expect(ssh.loadedPaths.last, '/home');
+      await shortcut(
+        tester,
+        LogicalKeyboardKey.arrowLeft,
+        modifier: LogicalKeyboardKey.altLeft,
+      );
+      expect(ssh.loadedPaths.last, '/home/deploy');
+      await shortcut(tester, LogicalKeyboardKey.keyL);
+      expect(find.text('前往路徑'), findsOneWidget);
+    });
+
+    testWidgets('滑鼠右鍵開啟選單，不會直接開啟或修改項目', (tester) async {
+      final ssh = await _pumpFileManager(tester);
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.text('etc')),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await gesture.up();
+      await _settle(tester);
+      expect(find.text('複製路徑'), findsOneWidget);
+      expect(find.text('更多操作…'), findsOneWidget);
+      expect(ssh.loadedPaths, ['/home/deploy']);
+      await tester.tap(find.text('開啟'));
+      await _settle(tester);
+      expect(ssh.loadedPaths.last, '/home/deploy/etc');
+    });
+
+    testWidgets('離開慢速載入的目錄後，舊目錄回覆不可覆寫目前列表', (tester) async {
+      final ssh = await _pumpFileManager(tester);
+      final slow = ssh.delayed['/home/deploy/etc'] =
+          Completer<List<RemoteFileEntry>>();
+      await tester.tap(find.text('etc'));
+      await _settle(tester);
+      await tester.tap(find.byTooltip('上層目錄'));
+      await _settle(tester);
+      slow.complete([]);
+      await _settle(tester);
+      expect(ssh.loadedPaths.last, '/home/deploy');
+      expect(find.text('etc'), findsOneWidget);
+    });
+  }, skip: !(Platform.isWindows || Platform.isMacOS || Platform.isLinux));
 
   group('終端機輸入', () {
     for (final bracketed in [false, true]) {

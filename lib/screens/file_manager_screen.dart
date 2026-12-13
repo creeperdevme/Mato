@@ -1,14 +1,15 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../models/server_profile.dart';
 import '../services/app_lock.dart';
 import '../services/settings_store.dart';
+import '../services/sftp_listing.dart';
 import '../services/sftp_upload.dart';
 import '../services/ssh_service.dart';
 import '../utils/error_messages.dart';
@@ -53,7 +54,10 @@ class FileManagerScreen extends StatefulWidget {
 class _FileManagerScreenState extends State<FileManagerScreen> {
   final List<String> _history = [];
   final _filterController = TextEditingController();
-  List<RemoteFileEntry>? _entries;
+  final _focus = FocusNode(debugLabel: 'sftp');
+  final _filterFocus = FocusNode(debugLabel: 'sftp-filter');
+  SftpListing? _listing;
+  List<RemoteFileEntry>? get _entries => _listing?.entries;
   bool _loading = false;
   String? _error;
   String _filter = '';
@@ -84,10 +88,41 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   void initState() {
     super.initState();
     _loadHome();
+    _focusPane();
+  }
+
+  @override
+  void didUpdateWidget(FileManagerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_sameServer(oldWidget.profile)) {
+      _batch?.cancel();
+      _history.clear();
+      _listing = null;
+      _error = null;
+      _filter = '';
+      _filterController.clear();
+      _loadHome();
+    }
+    if (widget.active && !oldWidget.active) _focusPane();
+  }
+
+  bool _sameServer(ServerProfile profile) =>
+      widget.profile.id == profile.id &&
+      widget.profile.connectionSignature == profile.connectionSignature;
+
+  void _focusPane() {
+    if (!desktopFileDrop || !widget.active) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.active && ModalRoute.isCurrentOf(context) == true) {
+        (_filtering ? _filterFocus : _focus).requestFocus();
+      }
+    });
   }
 
   @override
   void dispose() {
+    _filterFocus.dispose();
+    _focus.dispose();
     _batch?.cancel();
     _progress.dispose();
     _filterController.dispose();
@@ -130,7 +165,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     try {
       final entries = await _ssh.listDirectory(widget.profile, path);
       if (!mounted || id != _loadId) return;
-      setState(() => _entries = entries);
+      setState(() => _listing = SftpListing(entries));
     } catch (error) {
       if (!mounted || id != _loadId) return;
       setState(() => _error = '無法讀取 $path：${describeSshError(error)}');
@@ -152,36 +187,55 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     _loadDirectory(_currentPath);
   }
 
-  List<RemoteFileEntry> _visible(SettingsStore settings) {
-    final entries = _entries ?? const <RemoteFileEntry>[];
-    final query = _filter.trim().toLowerCase();
-    final list = entries.where((entry) {
-      if (!settings.sftpShowHidden && entry.isHidden) return false;
-      if (query.isNotEmpty && !entry.name.toLowerCase().contains(query)) {
-        return false;
+  void _setFiltering(bool enabled) {
+    setState(() {
+      _filtering = enabled;
+      if (!enabled) {
+        _filter = '';
+        _filterController.clear();
       }
-      return true;
-    }).toList();
-    final descending = settings.sftpSortDescending;
-    int compare(RemoteFileEntry a, RemoteFileEntry b) {
-      switch (settings.sftpSort) {
-        case 'size':
-          return (a.size ?? 0).compareTo(b.size ?? 0);
-        case 'mtime':
-          return (a.modifiedTime ?? DateTime(0)).compareTo(
-            b.modifiedTime ?? DateTime(0),
-          );
-        default:
-          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-      }
-    }
-
-    list.sort((a, b) {
-      if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
-      final result = compare(a, b);
-      return descending ? -result : result;
     });
-    return list;
+    _focusPane();
+  }
+
+  void _copyDirectory() => copyText(context, _currentPath, label: '目錄路徑');
+
+  Future<void> _contextMenu(RemoteFileEntry entry, Offset position) async {
+    final overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        overlay.globalToLocal(position) & Size.zero,
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        const PopupMenuItem(value: 'open', child: Text('開啟')),
+        const PopupMenuItem(value: 'copy', child: Text('複製路徑')),
+        if (!entry.isDirectory)
+          PopupMenuItem(
+            value: 'download',
+            enabled: _transfer == null && !_choosing,
+            child: const Text('下載'),
+          ),
+        const PopupMenuItem(value: 'rename', child: Text('重新命名')),
+        const PopupMenuDivider(),
+        const PopupMenuItem(value: 'more', child: Text('更多操作…')),
+      ],
+    );
+    if (!mounted || !widget.active || _entries?.contains(entry) != true) return;
+    switch (action) {
+      case 'open':
+        await _open(entry);
+      case 'copy':
+        await copyText(context, entry.path, label: '路徑');
+      case 'download':
+        await _download(entry);
+      case 'rename':
+        await _rename(entry);
+      case 'more':
+        _showMenu(entry);
+    }
   }
 
   // 動作 ----------------------------------------------------------------------
@@ -217,21 +271,34 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   }
 
   Future<void> _goTo() async {
+    final profile = widget.profile;
     final path = await promptText(
       context,
       title: '前往路徑',
       initial: _currentPath,
       monospace: true,
-      validator: (value) =>
-          value.trim().startsWith('/') || value.trim().startsWith('~')
-          ? null
-          : '請輸入絕對路徑（以 / 開頭）',
+      validator: (value) {
+        final target = value.trim();
+        return target.startsWith('/') ||
+                target == '~' ||
+                target.startsWith('~/')
+            ? null
+            : '請輸入絕對路徑或 ~/ 開頭的路徑';
+      },
     );
-    if (path == null) return;
+    if (path == null || !mounted || !_sameServer(profile)) return;
     var target = path.trim();
     if (target.startsWith('~')) {
-      final home = await _ssh.homeDirectory(widget.profile);
-      target = home + target.substring(1);
+      try {
+        final home = await _ssh.homeDirectory(profile);
+        if (!mounted || !_sameServer(profile)) return;
+        target = target == '~'
+            ? home
+            : joinRemotePath(home, target.substring(2));
+      } catch (error) {
+        _fail('無法讀取家目錄', error);
+        return;
+      }
     }
     _navigateTo(target);
   }
@@ -311,8 +378,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         mounted &&
         widget.active &&
         context.read<AppLockService?>()?.locked != true &&
-        widget.profile.id == profile.id &&
-        widget.profile.connectionSignature == profile.connectionSignature &&
+        _sameServer(profile) &&
         _currentPath == directory &&
         id == _loadId;
     try {
@@ -335,6 +401,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           current = choice.name;
           final transfer = _Transfer('上傳 $current（${completed + 1}/$count）')
             ..total = choice.source.size ?? 0;
+          _progress.value = 0;
           setState(() => _transfer = transfer);
           await ssh.withSftp(
             profile,
@@ -364,7 +431,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           _batch = null;
           _transfer = null;
         });
-        if (count > 0 && _currentPath == directory) {
+        if (count > 0 && _sameServer(profile) && _currentPath == directory) {
           await _loadDirectory(directory);
         }
       }
@@ -674,7 +741,16 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsStore>();
     final parent = parentRemotePath(_currentPath);
-    final visible = _visible(settings);
+    final visible =
+        _listing?.visible(
+          sort: settings.sftpSort,
+          descending: settings.sftpSortDescending,
+          showHidden: settings.sftpShowHidden,
+          query: _filter,
+        ) ??
+        const <RemoteFileEntry>[];
+    final active =
+        widget.active && context.watch<AppLockService?>()?.locked != true;
 
     final pane = Column(
       children: [
@@ -698,6 +774,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                   child: _filtering
                       ? TextField(
                           controller: _filterController,
+                          focusNode: _filterFocus,
                           autofocus: true,
                           decoration: const InputDecoration(
                             hintText: '篩選目前資料夾',
@@ -709,13 +786,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                 ),
                 IconButton(
                   tooltip: _filtering ? '關閉篩選' : '篩選',
-                  onPressed: () => setState(() {
-                    _filtering = !_filtering;
-                    if (!_filtering) {
-                      _filter = '';
-                      _filterController.clear();
-                    }
-                  }),
+                  onPressed: () => _setFiltering(!_filtering),
                   icon: Icon(
                     _filtering
                         ? Icons.close_rounded
@@ -864,7 +935,12 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           const LinearProgressIndicator(minHeight: 2)
         else
           const SizedBox(height: 2),
-        Expanded(child: _buildBody(visible)),
+        Expanded(
+          child: IgnorePointer(
+            ignoring: _loading && _entries != null,
+            child: _buildBody(visible),
+          ),
+        ),
         if (desktopFileDrop && _entries != null && _error == null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
@@ -874,26 +950,74 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                   '${visible.length} 個項目',
                   style: Theme.of(context).textTheme.labelMedium,
                 ),
-                const Spacer(),
-                if (_canUpload) ...[
-                  const Icon(Icons.upload_file_outlined, size: 16),
-                  const SizedBox(width: 6),
-                  Text(
-                    '拖放檔案以預覽上傳',
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    _canUpload ? '拖放檔案以預覽上傳' : '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
                     style: Theme.of(context).textTheme.labelMedium,
                   ),
-                ],
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: '複製目前路徑',
+                  onPressed: _copyDirectory,
+                  icon: const Icon(Icons.copy_rounded, size: 16),
+                ),
+                Tooltip(
+                  triggerMode: TooltipTriggerMode.tap,
+                  message: _shortcutHints,
+                  child: const Icon(Icons.keyboard_outlined, size: 20),
+                ),
               ],
             ),
           ),
       ],
     );
-    return FileDropZone(
-      enabled: _canUpload && context.watch<AppLockService?>()?.locked != true,
-      destination: '${widget.profile.address}  $_currentPath',
-      onFiles: _upload,
-      child: pane,
+    if (!desktopFileDrop) return pane;
+    return CallbackShortcuts(
+      bindings: {
+        if (active) ...{
+          _primaryKey(LogicalKeyboardKey.keyF): () => _setFiltering(true),
+          if (_filtering)
+            const SingleActivator(LogicalKeyboardKey.escape): () =>
+                _setFiltering(false),
+          _primaryKey(LogicalKeyboardKey.keyL): _goTo,
+          if (_canUpload) _primaryKey(LogicalKeyboardKey.keyU): _upload,
+          if (!_loading)
+            const SingleActivator(LogicalKeyboardKey.f5): () =>
+                _loadDirectory(_currentPath),
+          if (parent != null)
+            const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () =>
+                _navigateTo(parent),
+          if (_history.length > 1)
+            const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
+                _back,
+        },
+      },
+      child: Focus(
+        focusNode: _focus,
+        canRequestFocus: active,
+        descendantsAreFocusable: active,
+        child: FileDropZone(
+          enabled: active && _canUpload,
+          destination: '${widget.profile.address}  $_currentPath',
+          onFiles: _upload,
+          child: pane,
+        ),
+      ),
     );
+  }
+
+  SingleActivator _primaryKey(LogicalKeyboardKey key) =>
+      SingleActivator(key, control: !Platform.isMacOS, meta: Platform.isMacOS);
+
+  String get _shortcutHints {
+    final key = Platform.isMacOS ? '⌘' : 'Ctrl+';
+    return '${key}F 篩選 · Esc 關閉篩選\n${key}L 前往路徑 · ${key}U 上傳檔案\n'
+        'Alt+↑ 上一層 · Alt+← 上一頁 · F5 重新整理';
   }
 
   Widget _buildBody(List<RemoteFileEntry> visible) {
@@ -942,10 +1066,16 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         itemCount: visible.length,
         itemBuilder: (context, index) {
           final entry = visible[index];
-          return _EntryTile(
+          final tile = _EntryTile(
             entry: entry,
             onTap: () => _open(entry),
             onMenu: () => _showMenu(entry),
+          );
+          if (!desktopFileDrop) return tile;
+          return GestureDetector(
+            onSecondaryTapUp: (details) =>
+                _contextMenu(entry, details.globalPosition),
+            child: tile,
           );
         },
       ),
@@ -1054,6 +1184,7 @@ class _BreadcrumbsState extends State<_Breadcrumbs> {
   @override
   void didUpdateWidget(_Breadcrumbs oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.path == oldWidget.path) return;
     // 路徑變長時捲到最右邊，讓目前資料夾保持可見。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);

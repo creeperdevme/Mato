@@ -54,8 +54,9 @@ class MemorySftp implements SftpClient {
   @override
   Future<void> rename(String oldPath, String newPath) async {
     operations.add('rename $oldPath $newPath');
-    if (failRename)
+    if (failRename) {
       throw SftpStatusError(SftpStatusCode.failure, 'rename failed');
+    }
     files[newPath] = files.remove(oldPath)!;
     modes[newPath] = modes.remove(oldPath)!;
   }
