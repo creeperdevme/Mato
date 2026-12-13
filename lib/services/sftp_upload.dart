@@ -10,15 +10,23 @@ import 'ssh_service.dart';
 
 const maxUploadFiles = 256;
 
-final _unsafeName = RegExp(
-  r'[/\\\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]',
+final _unsafePath = RegExp(
+  r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]',
 );
+
+void checkUploadDirectory(String path) {
+  if (!path.startsWith('/') || _unsafePath.hasMatch(path)) {
+    throw const FormatException('目的地不是絕對路徑或含有不可見的控制字元，請改選其他目錄。');
+  }
+}
 
 void _checkName(String name) {
   if (name.trim().isEmpty ||
       name == '.' ||
       name == '..' ||
-      _unsafeName.hasMatch(name)) {
+      name.contains('/') ||
+      name.contains('\\') ||
+      _unsafePath.hasMatch(name)) {
     throw const FormatException('檔名含有路徑或不可見的控制字元，請重新命名後再上傳。');
   }
 }
@@ -162,6 +170,7 @@ class UploadBatch {
     required void Function(int sent) onProgress,
   }) async {
     _check();
+    checkUploadDirectory(directory);
     final source = choice.source;
     final target = joinRemotePath(directory, choice.name);
     final existing = choice.overwrite && choice.canReplace

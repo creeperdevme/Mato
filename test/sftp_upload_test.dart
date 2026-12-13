@@ -102,6 +102,15 @@ void main() {
       ),
       throwsFormatException,
     );
+    checkUploadDirectory('/測試 👩‍💻');
+    for (final path in [
+      'relative',
+      '/tmp/\u200e',
+      '/tmp/\n',
+      '/tmp/\u202etxt',
+    ]) {
+      expect(() => checkUploadDirectory(path), throwsFormatException);
+    }
     for (final path in [
       'https://example.invalid/file',
       'relative',

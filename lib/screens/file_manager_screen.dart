@@ -382,6 +382,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         _currentPath == directory &&
         id == _loadId;
     try {
+      checkUploadDirectory(directory);
       await withUploadSources(dropped, (sources) async {
         if (!stillHere() || ModalRoute.isCurrentOf(context) != true) return;
         final choices = UploadChoice.prepare(sources, _entries!);
