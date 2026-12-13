@@ -11,6 +11,7 @@ import 'package:mato/services/ssh_service.dart';
 import 'package:mato/utils/ai_context.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/ai_pump.dart';
 import 'support/fakes.dart';
 
 class _Client extends http.BaseClient {
@@ -340,6 +341,36 @@ void main() {
     expect(calls.last.body, isNot(contains('first-input')));
     expect(calls.last.body, isNot(contains('first-output')));
     expect(agent.items.last.text, 'next-output');
+  });
+
+  testWidgets('每個 SSE 區塊都重設閒置時限，逾時會取消讀取而不自動重送', (tester) async {
+    final controller = StreamController<List<int>>();
+    addTearDown(controller.close);
+    final agent = build();
+    replies.add(
+      http.StreamedResponse(
+        controller.stream,
+        200,
+        headers: {'content-type': 'text/event-stream'},
+      ),
+    );
+    final send = agent.send('測試閒置');
+    await tester.pump();
+    expect(controller.hasListener, isTrue);
+    await tester.pump(const Duration(seconds: 70));
+    controller.add(utf8.encode(': heartbeat\n\n'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 70));
+    expect(agent.busy, isTrue);
+    await tester.pump(const Duration(seconds: 21));
+    await flushAiResponse(tester);
+    expect(agent.busy, isFalse);
+    await send;
+    expect(controller.hasListener, isFalse);
+    expect(agent.items.last.text, contains('逾時'));
+    expect(agent.canRetry, isTrue);
+    expect(calls, hasLength(1));
+    expect(ssh.commands, isEmpty);
   });
 
   test('保護載入期間的重複送出，停止串流後不接受延遲事件', () async {

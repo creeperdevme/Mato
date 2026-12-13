@@ -38,6 +38,7 @@ import 'package:mato/services/terminal_hub.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/ai_pump.dart';
 import 'support/fakes.dart';
 
 final _shotsDir = Platform.environment['MATO_SCREENSHOTS_DIR'];
@@ -599,10 +600,18 @@ void main() {
             find.byType(TextField).last,
             '/srv/data 快滿了，幫我看看',
           );
+          final agent = harness.ai.agentFor(server.id);
           await tester.tap(find.byTooltip('送出'));
+          await flushAiResponse(tester);
           await _settle(tester);
+          final tool = agent.pendingApproval;
+          expect(tool?.toolStatus, AiToolStatus.awaitingApproval);
           await tester.tap(find.text('允許執行'));
+          await flushAiResponse(tester);
           await _settle(tester);
+          expect(tool?.toolStatus, AiToolStatus.done);
+          expect(agent.busy, isFalse);
+          expect(agent.items.last.text, contains('80%'));
         }
         await _shot(tester, '$label-1${section.index}-${section.name}');
         await tearDownApp(tester);

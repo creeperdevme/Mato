@@ -14,6 +14,7 @@ import 'package:mato/widgets/ai_review.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/ai_pump.dart';
 import 'support/fakes.dart';
 
 class _NoCommands extends SSHService {
@@ -110,6 +111,7 @@ void main() {
     expect(composed, contains('usage: 88%'));
     expect(requests, isEmpty);
     await tester.tap(find.byTooltip('送出'));
+    await flushAiResponse(tester);
     await tester.pumpAndSettle();
     final messages = jsonDecode(requests.single.body)['messages'] as List;
     expect(messages.single['content'].first['text'], composed);
