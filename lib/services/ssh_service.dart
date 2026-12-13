@@ -803,8 +803,9 @@ sample B
 
   Future<T> withSftp<T>(
     ServerProfile profile,
-    Future<T> Function(SftpClient sftp) action,
-  ) async {
+    Future<T> Function(SftpClient sftp) action, {
+    bool retryOnAbort = true,
+  }) async {
     final entry = await _acquire(profile, interactive: false);
     try {
       for (var attempt = 0; ; attempt++) {
@@ -813,9 +814,9 @@ sample B
           final sftp = await opening;
           return await action(sftp);
         } on SftpAbortError {
-          // SFTP channel 被關掉了，重開一次再試。
-          entry.sftp = null;
-          if (attempt > 0) rethrow;
+          // 中斷後只能重試可安全重播的動作。串流可能已被消耗，寫入也可能已完成。
+          if (identical(entry.sftp, opening)) entry.sftp = null;
+          if (!retryOnAbort || attempt > 0) rethrow;
         } on SSHChannelOpenError {
           entry.sftp = null;
           throw const SshException('伺服器未開放 SFTP 子系統');
@@ -948,7 +949,7 @@ sample B
       } finally {
         await file.close();
       }
-    });
+    }, retryOnAbort: false);
   }
 
   /// 串流下載到本機路徑。

@@ -1,23 +1,24 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/server_profile.dart';
+import '../services/app_lock.dart';
 import '../services/settings_store.dart';
+import '../services/sftp_upload.dart';
 import '../services/ssh_service.dart';
 import '../utils/error_messages.dart';
 import '../utils/format.dart';
 import '../utils/shell.dart';
 import '../widgets/common.dart';
+import '../widgets/upload_review.dart';
 import 'file_editor_screen.dart';
 
 const _saveDialogLimit = 100 * 1024 * 1024;
-
-bool get _isDesktop =>
-    Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
 /// 傳輸中的檔案（上傳或下載）。
 class _Transfer {
@@ -35,10 +36,12 @@ class FileManagerScreen extends StatefulWidget {
   const FileManagerScreen({
     super.key,
     required this.profile,
+    this.active = true,
     this.onOpenTerminal,
   });
 
   final ServerProfile profile;
+  final bool active;
 
   /// 在終端機開啟目前資料夾。
   final ValueChanged<String>? onOpenTerminal;
@@ -56,6 +59,24 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   String _filter = '';
   bool _filtering = false;
   _Transfer? _transfer;
+  final _progress = ValueNotifier<int>(0);
+  UploadBatch? _batch;
+  bool _choosing = false;
+  int _loadId = 0;
+
+  bool get _canUpload =>
+      widget.active &&
+      !_choosing &&
+      _transfer == null &&
+      !_loading &&
+      _error == null &&
+      _entries != null;
+
+  void _report(_Transfer transfer, int bytes) {
+    if (!mounted || !identical(transfer, _transfer)) return;
+    transfer.done = bytes;
+    _progress.value = bytes;
+  }
 
   String get _currentPath => _history.isEmpty ? '/' : _history.last;
 
@@ -67,6 +88,8 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
 
   @override
   void dispose() {
+    _batch?.cancel();
+    _progress.dispose();
     _filterController.dispose();
     super.dispose();
   }
@@ -74,11 +97,13 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   SSHService get _ssh => context.read<SSHService>();
 
   Future<void> _loadHome() async {
+    final id = ++_loadId;
     setState(() => _loading = true);
     String home;
     try {
       home = await _ssh.homeDirectory(widget.profile);
     } catch (_) {
+      if (!mounted || id != _loadId) return;
       try {
         final result = await _ssh.run(widget.profile, r'echo -n $HOME');
         home = result.success && result.stdout.trim().isNotEmpty
@@ -88,6 +113,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
         home = '/';
       }
     }
+    if (!mounted || id != _loadId) return;
     _history
       ..clear()
       ..add(home);
@@ -95,19 +121,21 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
   }
 
   Future<void> _loadDirectory(String path) async {
+    if (!mounted) return;
+    final id = ++_loadId;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final entries = await _ssh.listDirectory(widget.profile, path);
-      if (!mounted) return;
+      if (!mounted || id != _loadId) return;
       setState(() => _entries = entries);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || id != _loadId) return;
       setState(() => _error = '無法讀取 $path：${describeSshError(error)}');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && id == _loadId) setState(() => _loading = false);
     }
   }
 
@@ -263,67 +291,100 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     return null;
   }
 
-  Future<void> _upload() async {
-    final files = await FilePicker.pickFiles(dialogTitle: '選擇要上傳的檔案');
-    if (files.isEmpty || !mounted) return;
-    final existing = {
-      for (final entry in _entries ?? const <RemoteFileEntry>[]) entry.name,
-    };
-    final conflicts = files
-        .where((file) => existing.contains(file.name))
-        .toList();
-    if (conflicts.isNotEmpty) {
-      final overwrite = await confirmAction(
-        context,
-        title: '覆蓋檔案',
-        message:
-            '以下檔案已存在，要覆蓋嗎？\n${conflicts.map((file) => file.name).join('\n')}',
-        confirmLabel: '覆蓋',
-        destructive: true,
-      );
-      if (!overwrite) return;
+  Future<void> _upload([List<DropItem>? dropped]) async {
+    if (!_canUpload ||
+        ModalRoute.isCurrentOf(context) != true ||
+        context.read<AppLockService?>()?.locked == true) {
+      return;
     }
+    final profile = widget.profile;
+    final directory = _currentPath;
+    final ssh = _ssh;
+    final id = _loadId;
+    final batch = UploadBatch();
+    setState(() => _choosing = true);
+    var completed = 0;
+    var count = 0;
+    String? current;
 
-    var index = 0;
+    bool stillHere() =>
+        mounted &&
+        widget.active &&
+        context.read<AppLockService?>()?.locked != true &&
+        widget.profile.id == profile.id &&
+        widget.profile.connectionSignature == profile.connectionSignature &&
+        _currentPath == directory &&
+        id == _loadId;
     try {
-      for (final file in files) {
-        index++;
-        final size = await file.length() ?? 0;
-        final transfer = _Transfer('上傳 ${file.name}（$index/${files.length}）')
-          ..total = size;
-        setState(() => _transfer = transfer);
-        await _ssh.upload(
-          widget.profile,
-          joinRemotePath(_currentPath, file.name),
-          file.readAsByteStream(),
-          size,
-          onProgress: (sent, total) {
-            if (!mounted) return;
-            setState(() => transfer.done = sent);
-          },
+      await withUploadSources(dropped, (sources) async {
+        if (!stillHere() || ModalRoute.isCurrentOf(context) != true) return;
+        final choices = UploadChoice.prepare(sources, _entries!);
+        final selected = await showDialog<List<UploadChoice>>(
+          context: context,
+          builder: (_) => UploadReview(
+            profile: profile,
+            directory: directory,
+            choices: choices,
+          ),
         );
-      }
-      if (mounted) showMessage(context, '已上傳 ${files.length} 個檔案');
+        if (selected == null || selected.isEmpty || !stillHere()) return;
+        count = selected.length;
+        _batch = batch;
+        for (final choice in selected) {
+          if (!mounted || batch.cancelled) throw const UploadCancelled();
+          current = choice.name;
+          final transfer = _Transfer('上傳 $current（${completed + 1}/$count）')
+            ..total = choice.source.size ?? 0;
+          setState(() => _transfer = transfer);
+          await ssh.withSftp(
+            profile,
+            (sftp) => batch.send(
+              sftp,
+              directory,
+              choice,
+              onProgress: (sent) => _report(transfer, sent),
+            ),
+            retryOnAbort: false,
+          );
+          completed++;
+        }
+        if (mounted) showMessage(context, '已上傳 $completed 個檔案至 $directory');
+      });
+    } on UploadCancelled {
+      if (mounted) showMessage(context, '已取消上傳，完成 $completed / $count 個檔案');
     } catch (error) {
-      _fail('上傳失敗', error);
+      _fail(
+        current == null ? '無法準備上傳' : '上傳 $current 失敗（已完成 $completed / $count）',
+        error,
+      );
     } finally {
-      if (mounted) setState(() => _transfer = null);
-      await _loadDirectory(_currentPath);
+      if (mounted) {
+        setState(() {
+          _choosing = false;
+          _batch = null;
+          _transfer = null;
+        });
+        if (count > 0 && _currentPath == directory) {
+          await _loadDirectory(directory);
+        }
+      }
     }
   }
 
   Future<void> _download(RemoteFileEntry entry) async {
+    if (_transfer != null || _choosing) return;
+    setState(() => _choosing = true);
     final size = entry.size ?? 0;
     try {
       if (size > _saveDialogLimit) {
-        if (!_isDesktop) {
+        if (!desktopFileDrop) {
           throw const FormatException('檔案超過 100 MB，請改用電腦版下載。');
         }
         // 大檔案直接串流寫到資料夾，不把整個檔案放進記憶體。
         final directory = await FilePicker.getDirectoryPath(
           dialogTitle: '選擇儲存位置',
         );
-        if (directory == null) return;
+        if (directory == null || !mounted) return;
         final target = '$directory${Platform.pathSeparator}${entry.name}';
         final transfer = _Transfer('下載 ${entry.name}')..total = size;
         setState(() => _transfer = transfer);
@@ -332,7 +393,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           entry.path,
           target,
           onProgress: (received, total) {
-            if (mounted) setState(() => transfer.done = received);
+            _report(transfer, received);
           },
         );
         if (mounted) showMessage(context, '已下載到 $target');
@@ -342,7 +403,8 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       final transfer = _Transfer('下載 ${entry.name}')..total = size;
       setState(() => _transfer = transfer);
       final bytes = await _ssh.readFile(widget.profile, entry.path);
-      if (mounted) setState(() => _transfer = null);
+      if (!mounted) return;
+      setState(() => _transfer = null);
       final saved = await FilePicker.saveFile(
         fileName: entry.name,
         bytes: bytes,
@@ -353,7 +415,12 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     } catch (error) {
       _fail('下載失敗', error);
     } finally {
-      if (mounted) setState(() => _transfer = null);
+      if (mounted) {
+        setState(() {
+          _choosing = false;
+          _transfer = null;
+        });
+      }
     }
   }
 
@@ -609,7 +676,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
     final parent = parentRemotePath(_currentPath);
     final visible = _visible(settings);
 
-    return Column(
+    final pane = Column(
       children: [
         Material(
           color: Theme.of(context).colorScheme.surfaceContainerLow,
@@ -656,7 +723,7 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
                   ),
                 ),
                 IconButton(
-                  onPressed: _upload,
+                  onPressed: _canUpload ? _upload : null,
                   icon: const Icon(Icons.upload_rounded),
                   tooltip: '上傳檔案',
                 ),
@@ -785,13 +852,47 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
           ),
         ),
         if (_transfer != null)
-          _TransferBar(transfer: _transfer!)
+          ValueListenableBuilder<int>(
+            valueListenable: _progress,
+            builder: (_, _, _) => _TransferBar(
+              transfer: _transfer!,
+              batch: _batch,
+              onCancel: () => setState(() => _batch?.cancel()),
+            ),
+          )
         else if (_loading && _entries != null)
           const LinearProgressIndicator(minHeight: 2)
         else
           const SizedBox(height: 2),
         Expanded(child: _buildBody(visible)),
+        if (desktopFileDrop && _entries != null && _error == null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Row(
+              children: [
+                Text(
+                  '${visible.length} 個項目',
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+                const Spacer(),
+                if (_canUpload) ...[
+                  const Icon(Icons.upload_file_outlined, size: 16),
+                  const SizedBox(width: 6),
+                  Text(
+                    '拖放檔案以預覽上傳',
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                ],
+              ],
+            ),
+          ),
       ],
+    );
+    return FileDropZone(
+      enabled: _canUpload && context.watch<AppLockService?>()?.locked != true,
+      destination: '${widget.profile.address}  $_currentPath',
+      onFiles: _upload,
+      child: pane,
     );
   }
 
@@ -1009,9 +1110,15 @@ class _BreadcrumbsState extends State<_Breadcrumbs> {
 }
 
 class _TransferBar extends StatelessWidget {
-  const _TransferBar({required this.transfer});
+  const _TransferBar({
+    required this.transfer,
+    required this.batch,
+    required this.onCancel,
+  });
 
   final _Transfer transfer;
+  final UploadBatch? batch;
+  final VoidCallback onCancel;
 
   @override
   Widget build(BuildContext context) {
@@ -1037,6 +1144,12 @@ class _TransferBar extends StatelessWidget {
                 Text(
                   '${formatBytes(transfer.done)} / ${formatBytes(transfer.total)}',
                   style: theme.textTheme.labelSmall,
+                ),
+              if (batch != null)
+                IconButton(
+                  tooltip: batch!.cancelled ? '正在取消' : '取消上傳',
+                  onPressed: batch!.cancelled ? null : onCancel,
+                  icon: const Icon(Icons.close_rounded),
                 ),
             ],
           ),

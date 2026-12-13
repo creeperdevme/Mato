@@ -172,6 +172,7 @@ class _ServerDetailScreenState extends State<ServerDetailScreen>
       case DetailSection.files:
         return FileManagerScreen(
           profile: profile,
+          active: _section == DetailSection.files,
           onOpenTerminal: (path) => _openTerminal(
             initialInput: "cd '${path.replaceAll("'", "'\\''")}'",
           ),
