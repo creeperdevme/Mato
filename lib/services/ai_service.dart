@@ -430,6 +430,10 @@ class AiAgent extends ChangeNotifier {
       if (changed()) throw const AiApiException('AI 設定已變更，請重新送出。');
       final scope = _scope(profile, route);
       final old = _conversation;
+      if (retrying && old != null && old.scope != null && old.scope != scope) {
+        firstRequest = false;
+        throw const AiApiException('目標主機已變更，不會重送之前的問題。');
+      }
       if (old == null || old.provider != provider || old.scope != scope) {
         _conversation = AiConversation(
           provider: provider,

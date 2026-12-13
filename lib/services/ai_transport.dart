@@ -60,15 +60,21 @@ Future<Map<String, dynamic>> _postAi({
       ? _AnthropicStream(onText)
       : _OpenAiStream(onText);
   final data = <String>[];
+  bool flush() {
+    final payload = data.join('\n');
+    data.clear();
+    // 有些代理用空的 data: 事件保持連線，不是 JSON 回覆。
+    return payload.trim().isNotEmpty && stream.add(payload);
+  }
+
   await for (final line in chunks.transform(const LineSplitter())) {
     if (line.startsWith('data:')) {
       data.add(line.substring(5).trimLeft());
     } else if (line.isEmpty && data.isNotEmpty) {
-      if (stream.add(data.join('\n'))) return stream.result();
-      data.clear();
+      if (flush()) return stream.result();
     }
   }
-  if (data.isNotEmpty && stream.add(data.join('\n'))) return stream.result();
+  if (data.isNotEmpty && flush()) return stream.result();
   throw _incomplete;
 }
 

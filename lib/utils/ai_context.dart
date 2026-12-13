@@ -46,29 +46,28 @@ class AiContextPreview {
     int? lines = lineLimit,
     bool keepTail = true,
   }) {
-    var redactions = 0;
-    String mask(Match _) {
-      redactions++;
-      return _marker;
-    }
-
-    var text = raw
+    // 原始 NUL 已在正規化階段移除。暫時用它標記遮蔽區段，
+    // 避免短密碼再次匹配替換文字，也避免同一位置被重複計數。
+    const placeholder = '\x00';
+    String normalize(String input) => input
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n')
         .replaceAll(_escapes, '');
-    text = text.replaceAllMapped(_key, mask);
+    var text = normalize(raw).replaceAll(_key, placeholder);
     final end = _keyEnd.firstMatch(text);
-    if (end != null) {
-      redactions++;
-      text = _marker + text.substring(end.end);
-    }
-    for (final secret in secrets.where((s) => s.isNotEmpty).toSet()) {
-      text = text.replaceAllMapped(secret, mask);
+    if (end != null) text = placeholder + text.substring(end.end);
+    final known =
+        secrets.map(normalize).where((s) => s.isNotEmpty).toSet().toList()
+          ..sort((a, b) => b.length.compareTo(a.length));
+    for (final secret in known) {
+      text = text.replaceAll(secret, placeholder);
     }
     text = text
-        .replaceAllMapped(_credentials, (m) => '${m[1]}${mask(m)}@')
-        .replaceAllMapped(_sensitiveLine, (m) => '${m[1]}${mask(m)}')
-        .replaceAllMapped(_tokens, mask);
+        .replaceAllMapped(_credentials, (m) => '${m[1]}$placeholder@')
+        .replaceAllMapped(_sensitiveLine, (m) => '${m[1]}$placeholder')
+        .replaceAll(_tokens, placeholder);
+    final redactions = placeholder.allMatches(text).length;
+    text = text.replaceAll(placeholder, _marker);
 
     var truncated = false;
     if (lines != null) {

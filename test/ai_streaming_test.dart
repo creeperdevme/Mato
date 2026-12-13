@@ -137,6 +137,15 @@ void main() {
     );
   });
 
+  test('重疊的已知密碼由長到短遮蔽，不會留下字尾或重複計數', () {
+    final result = AiContextPreview.build(
+      'same-prefix-long-tail\npassword=same-prefix\n[abc]\n',
+      secrets: ['same-prefix', 'same-prefix-long-tail', '遮'],
+    );
+    expect(result.text, '[已遮蔽]\npassword=[已遮蔽]\n[abc]');
+    expect(result.redactions, 2);
+  });
+
   test('只留最後 60 行與 6000 字元，截斷不得切開 surrogate pair', () {
     final preview = AiContextPreview.build(
       List.generate(200, (i) => 'L$i').join('\n'),
@@ -154,7 +163,7 @@ void main() {
     settings.aiProvider = AiProvider.openai;
     replies.add(
       _sse(
-        ': hello\r\n\r\n' +
+        ': hello\r\n\r\ndata: \r\n\r\n' +
             _open({'content': '嗨🚀'}) +
             _open({'content': '完成'}, 'stop') +
             'data: [DONE]\r\n\r\n',
@@ -297,6 +306,19 @@ void main() {
     await agent.send('另一個問題');
     expect(calls.last.body, isNot(contains('先前的問題')));
     expect(agent.items.last.text, '好');
+  });
+
+  test('重試前目標主機變更，舊問題不會被重送', () async {
+    var profile = testProfile();
+    final agent = build(resolve: () async => profile);
+    replies.add(_json({}, status: 503));
+    await agent.send('僅供這台主機的問題');
+    expect(agent.canRetry, isTrue);
+    profile = profile.copyWith(host: 'new.example.invalid');
+    await agent.retry();
+    expect(calls, hasLength(1));
+    expect(agent.canRetry, isFalse);
+    expect(agent.items.last.text, contains('目標主機已變更'));
   });
 
   test('切換同一供應商的代理仍會隔離先前成功的對話', () async {
