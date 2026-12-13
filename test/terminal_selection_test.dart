@@ -6,6 +6,7 @@ import 'package:mato/services/script_store.dart';
 import 'package:mato/services/settings_store.dart';
 import 'package:mato/services/ssh_service.dart';
 import 'package:mato/services/terminal_hub.dart';
+import 'package:mato/widgets/ai_review.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
@@ -27,7 +28,10 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 100));
 }
 
-Future<TerminalHub> _pumpTerminal(WidgetTester tester) async {
+Future<TerminalHub> _pumpTerminal(
+  WidgetTester tester, {
+  ValueChanged<String>? onAskAi,
+}) async {
   SharedPreferences.setMockInitialValues({});
   final settings = SettingsStore(storage: FakeSecureStorage());
   await settings.load();
@@ -41,7 +45,9 @@ Future<TerminalHub> _pumpTerminal(WidgetTester tester) async {
         ChangeNotifierProvider.value(value: hub),
       ],
       child: MaterialApp(
-        home: Scaffold(body: TerminalScreen(profile: testProfile())),
+        home: Scaffold(
+          body: TerminalScreen(profile: testProfile(), onAskAi: onAskAi),
+        ),
       ),
     ),
   );
@@ -51,6 +57,76 @@ Future<TerminalHub> _pumpTerminal(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('終端機需先預覽、遮蔽再明確加入草稿，取消不傳遞', (tester) async {
+    final drafts = <String>[];
+    final hub = await _pumpTerminal(tester, onAskAi: drafts.add);
+    final session = hub.sessionsOf('1').single;
+    session.terminal.write(
+      '\r\nworking\r\npassword=private-test\r\nsecret\r\n',
+    );
+    Future<void> preview() async {
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('交給 AI 助理'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TerminalContextReview), findsOneWidget);
+      final dialog = tester.widget<TerminalContextReview>(
+        find.byType(TerminalContextReview),
+      );
+      expect(dialog.preview.text, contains('working'));
+      expect(dialog.preview.text, isNot(contains('private-test')));
+      expect(dialog.preview.text, isNot(contains('secret')));
+      expect(drafts, isEmpty);
+    }
+
+    await preview();
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(drafts, isEmpty);
+    await preview();
+    await tester.tap(find.text('加入草稿'));
+    await tester.pumpAndSettle();
+    expect(drafts.single, contains('> working'));
+    expect(drafts.single, isNot(contains('private-test')));
+    expect(drafts.single, contains('[已遮蔽]'));
+  });
+
+  testWidgets('指令建議可編輯或取消，不直接寫入終端機', (tester) async {
+    String? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                result = await showDialog<String>(
+                  context: context,
+                  builder: (_) => const CommandDraftDialog(command: 'date\n'),
+                );
+              },
+              child: const Text('開啟草稿'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('開啟草稿'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      'date',
+    );
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(result, isNull);
+    await tester.tap(find.text('開啟草稿'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'date -u\n');
+    await tester.tap(find.text('複製草稿'));
+    await tester.pumpAndSettle();
+    expect(result, 'date -u');
+  });
+
   testWidgets('開啟終端機後程式化聚焦也會開文字輸入連線（IME 可用）', (tester) async {
     final hub = await _pumpTerminal(tester);
 

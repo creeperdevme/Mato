@@ -616,9 +616,15 @@ class SSHService {
     String command, {
     Duration timeout = const Duration(seconds: 60),
     bool interactive = false,
+    int maxOutputBytes = 8 * 1024 * 1024,
   }) {
     if (profile.isRoot) {
-      return run(profile, posixShell(command), timeout: timeout);
+      return run(
+        profile,
+        posixShell(command),
+        timeout: timeout,
+        maxOutputBytes: maxOutputBytes,
+      );
     }
     return run(
       profile,
@@ -626,6 +632,7 @@ class SSHService {
       timeout: timeout,
       stdin: '${profile.password}\n',
       interactive: interactive,
+      maxOutputBytes: maxOutputBytes,
     );
   }
 

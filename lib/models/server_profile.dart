@@ -149,6 +149,15 @@ class ServerProfile {
   final String proxyPassword;
   final ServerProfile? jump;
 
+  /// 只用於本機遮蔽，不能序列化或放入提示詞。
+  Iterable<String> get aiSecrets sync* {
+    yield password;
+    yield privateKey;
+    yield passphrase;
+    yield proxyPassword;
+    if (jump != null) yield* jump!.aiSecrets;
+  }
+
   String get address => '$username@$host:$port';
   bool get canWake => macAddress.trim().isNotEmpty;
   bool get isRoot => username == 'root';

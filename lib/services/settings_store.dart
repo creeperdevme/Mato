@@ -69,6 +69,7 @@ class SettingsStore extends ChangeNotifier {
       // 例如 Linux 沒有可用的金鑰圈：AI 金鑰讀不到，但 App 仍要能開啟。
       debugPrint('無法讀取安全儲存區：$error');
     }
+    _values.remove('aiAutoAll');
     _loaded = true;
     notifyListeners();
   }
@@ -76,7 +77,7 @@ class SettingsStore extends ChangeNotifier {
   Map<String, dynamic> exportValues() => Map.of(_values);
 
   Future<void> importValues(Map<String, dynamic> values) async {
-    _values = {..._values, ...values};
+    _values = {..._values, ...values}..remove('aiAutoAll');
     await _persist();
   }
 
@@ -223,15 +224,25 @@ class SettingsStore extends ChangeNotifier {
   String get aiEffort => _get('aiEffort', 'medium');
   set aiEffort(String value) => _set('aiEffort', value);
 
-  /// 唯讀工具（讀檔、列目錄、查指標）不必逐一確認。
-  bool get aiAutoApproveReads => _get('aiAutoReads', true);
+  /// 僅自動核准系統指標。指令、列目錄、讀寫檔案一律逐一授權。
+  bool get aiAutoApproveReads => _get('aiAutoReads', false);
   set aiAutoApproveReads(bool value) => _set('aiAutoReads', value);
 
-  /// 執行指令／寫檔也不必確認（風險較高）。
-  bool get aiAutoApproveAll => _get('aiAutoAll', false);
-  set aiAutoApproveAll(bool value) => _set('aiAutoAll', value);
+  bool get aiStreaming => _get('aiStreaming', true);
+  set aiStreaming(bool value) => _set('aiStreaming', value);
 
   bool get aiConfigured => _aiApiKey.isNotEmpty || aiBaseUrl.isNotEmpty;
+
+  /// 顯示目的地，不要把 Base URL 中的帳密、路徑或查詢參數放進介面。
+  String get aiDestination {
+    if (aiBaseUrl.isEmpty) {
+      return aiProvider == AiProvider.anthropic ? 'Anthropic' : 'OpenAI';
+    }
+    final uri = Uri.tryParse(aiBaseUrl);
+    if (uri == null || uri.host.isEmpty) return '自訂端點';
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    return uri.hasPort ? '$host:${uri.port}' : host;
+  }
 
   // 其他 ----------------------------------------------------------------------
 
