@@ -36,8 +36,9 @@ class _Ssh extends SSHService {
   @override
   Future<List<RemoteFileEntry>> listDirectory(
     ServerProfile profile,
-    String path,
-  ) async => entries;
+    String path, {
+    bool sortByName = true,
+  }) async => entries;
 }
 
 void main() {

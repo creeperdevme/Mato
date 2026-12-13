@@ -39,8 +39,10 @@ class _FakeSshService extends SSHService {
   @override
   Future<List<RemoteFileEntry>> listDirectory(
     ServerProfile profile,
-    String path,
-  ) async {
+    String path, {
+    bool sortByName = true,
+  }) async {
+    expect(sortByName, isFalse);
     loadedPaths.add(path);
     if (delayed.containsKey(path)) return delayed[path]!.future;
     final normalized = path.endsWith('/') && path.length > 1

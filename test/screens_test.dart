@@ -124,8 +124,9 @@ class _ScreenSsh extends SSHService {
   @override
   Future<List<RemoteFileEntry>> listDirectory(
     ServerProfile profile,
-    String path,
-  ) async => [
+    String path, {
+    bool sortByName = true,
+  }) async => [
     for (final name in ['app', 'backups', '.ssh'])
       RemoteFileEntry(
         name: name,

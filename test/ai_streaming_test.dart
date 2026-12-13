@@ -163,10 +163,12 @@ void main() {
     settings.aiProvider = AiProvider.openai;
     replies.add(
       _sse(
-        ': hello\r\n\r\ndata: \r\n\r\n' +
-            _open({'content': '嗨🚀'}) +
-            _open({'content': '完成'}, 'stop') +
-            'data: [DONE]\r\n\r\n',
+        [
+          ': hello\r\n\r\ndata: \r\n\r\n',
+          _open({'content': '嗨🚀'}),
+          _open({'content': '完成'}, 'stop'),
+          'data: [DONE]\r\n\r\n',
+        ].join(),
       ),
     );
     final agent = build();
@@ -265,7 +267,12 @@ void main() {
           ],
         }, 'tool_calls'),
       ),
-      _sse(_open({'content': '收到'}, 'stop') + 'data: [DONE]\n\n'),
+      _sse(
+        [
+          _open({'content': '收到'}, 'stop'),
+          'data: [DONE]\n\n',
+        ].join(),
+      ),
     ]);
     final agent = build();
     await agent.send('查看');
@@ -413,7 +420,12 @@ void main() {
           'data: [DONE]\n\n',
         ].join(),
       ),
-      _sse(_open({'content': '好'}, 'stop') + 'data: [DONE]\n\n'),
+      _sse(
+        [
+          _open({'content': '好'}, 'stop'),
+          'data: [DONE]\n\n',
+        ].join(),
+      ),
     ]);
     final agent = build();
     final pending = <AiChatItem>[];

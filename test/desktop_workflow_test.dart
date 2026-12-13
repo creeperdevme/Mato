@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data' show Float64List;
 
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter/material.dart';
@@ -28,8 +29,9 @@ class _OfflineSsh extends SSHService {
   @override
   Future<List<RemoteFileEntry>> listDirectory(
     ServerProfile profile,
-    String path,
-  ) async => [
+    String path, {
+    bool sortByName = true,
+  }) async => [
     for (final entry in fs.files.entries)
       RemoteFileEntry(
         name: entry.key.split('/').last,
@@ -54,7 +56,7 @@ class _OfflineSsh extends SSHService {
 }
 
 class _Lock extends AppLockService {
-  _Lock(SettingsStore settings) : super(settings);
+  _Lock(super.settings);
   bool _locked = false;
   @override
   bool get locked => _locked;

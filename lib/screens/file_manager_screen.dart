@@ -163,7 +163,11 @@ class _FileManagerScreenState extends State<FileManagerScreen> {
       _error = null;
     });
     try {
-      final entries = await _ssh.listDirectory(widget.profile, path);
+      final entries = await _ssh.listDirectory(
+        widget.profile,
+        path,
+        sortByName: false,
+      );
       if (!mounted || id != _loadId) return;
       setState(() => _listing = SftpListing(entries));
     } catch (error) {

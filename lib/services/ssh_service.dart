@@ -808,10 +808,11 @@ sample B
   // ---------------------------------------------------------------------------
   // SFTP
 
+  /// 只有可安全重播的查詢能明確開啟重試。連線中斷時伺服器可能已完成寫入。
   Future<T> withSftp<T>(
     ServerProfile profile,
     Future<T> Function(SftpClient sftp) action, {
-    bool retryOnAbort = true,
+    bool retryOnAbort = false,
   }) async {
     final entry = await _acquire(profile, interactive: false);
     try {
@@ -849,12 +850,13 @@ sample B
   }
 
   Future<String> homeDirectory(ServerProfile profile) =>
-      withSftp(profile, (sftp) => sftp.absolute('.'));
+      withSftp(profile, (sftp) => sftp.absolute('.'), retryOnAbort: true);
 
   Future<List<RemoteFileEntry>> listDirectory(
     ServerProfile profile,
-    String path,
-  ) {
+    String path, {
+    bool sortByName = true,
+  }) {
     return withSftp(profile, (sftp) async {
       final items = await sftp.listdir(path);
       final entries = <RemoteFileEntry>[];
@@ -883,16 +885,18 @@ sample B
           ),
         );
       }
+      // 檔案分頁會按使用者的排序設定建立索引，不在這裡多排一次。
+      if (!sortByName) return entries;
       entries.sort((a, b) {
         if (a.isDirectory != b.isDirectory) return a.isDirectory ? -1 : 1;
         return a.name.toLowerCase().compareTo(b.name.toLowerCase());
       });
       return entries;
-    });
+    }, retryOnAbort: true);
   }
 
   Future<SftpFileAttrs> stat(ServerProfile profile, String path) =>
-      withSftp(profile, (sftp) => sftp.stat(path));
+      withSftp(profile, (sftp) => sftp.stat(path), retryOnAbort: true);
 
   Future<Uint8List> readFile(
     ServerProfile profile,
@@ -907,7 +911,7 @@ sample B
       } finally {
         await file.close();
       }
-    });
+    }, retryOnAbort: true);
   }
 
   Future<void> writeFile(ServerProfile profile, String path, Uint8List data) {
